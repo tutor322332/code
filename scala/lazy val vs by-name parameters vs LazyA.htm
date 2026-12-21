@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>lazy val vs by-name parameters vs Lazy[A] in Scala</title>
+<meta property="og:image" content="https://upload.wikimedia.org/wikipedia/commons/thumb/4/46/Scala_software_logo.svg/330px-Scala_software_logo.svg.png" />
+<meta name="Description" content="lazy val vs by-name parameters vs Lazy[A] in Scala">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#121826;--surface:#1a2233;--border:#2b3650;
+  --text:#d3d9e8;--muted:#8d98b3;--head:#f1f4fb;
+  --c-lazy:#7aa2f7;--c-name:#e5b567;--c-box:#7fcf9a;
+  --serif:"Source Serif 4",Charter,"Iowan Old Style",Georgia,serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  box-sizing:border-box;background:var(--bg);
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*,*::before,*::after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--text);font:1.0625rem/1.7 var(--serif);-webkit-text-size-adjust:100%}
+main{max-width:43rem;margin:0 auto;padding:4rem 1.25rem 5rem}
+h1{font-size:clamp(1.9rem,5.5vw,2.6rem);line-height:1.15;letter-spacing:-.02em;font-weight:600;color:var(--head);margin:0 0 1.75rem}
+h2{font-size:1.45rem;line-height:1.3;font-weight:600;color:var(--head);margin:3.25rem 0 1rem;padding-left:.8rem;border-left:3px solid var(--rule,var(--border))}
+h2.lv{--rule:var(--c-lazy)}h2.bn{--rule:var(--c-name)}h2.lz{--rule:var(--c-box)}
+p,ul{margin:0 0 1.1rem}
+ul{padding-left:1.3rem}li{margin:.5rem 0;padding-left:.15rem}
+code{font:.82em/1.5 var(--mono)}
+:not(pre)>code{background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:.08em .35em;color:var(--head)}
+h1 code,h2 code{background:none;border:0;padding:0;font-size:.82em;font-weight:500;letter-spacing:0}
+pre{margin:1.1rem 0 1.4rem;padding:1rem 1.1rem;background:var(--surface);border:1px solid var(--border);border-radius:6px;overflow-x:auto;tab-size:2}
+pre code{display:block;font-size:.8rem;line-height:1.65;color:var(--text)}
+.k{color:#c3a6ff}.s{color:#8fd0a8}.c{color:#6f7b99;font-style:italic}.n{color:#f0a67a}
+.tw{overflow-x:auto;margin:1.4rem 0 0;border:1px solid var(--border);border-radius:6px}
+.tw:focus-visible{outline:2px solid var(--c-lazy);outline-offset:2px}
+table{border-collapse:collapse;width:100%;min-width:42rem;font-size:.9rem;line-height:1.5}
+th,td{text-align:left;vertical-align:top;padding:.7rem .9rem;border-bottom:1px solid var(--border)}
+thead th{background:var(--surface);color:var(--head);font-weight:600}
+thead th:nth-child(2){box-shadow:inset 0 3px var(--c-lazy)}
+thead th:nth-child(3){box-shadow:inset 0 3px var(--c-name)}
+thead th:nth-child(4){box-shadow:inset 0 3px var(--c-box)}
+tbody th{color:var(--muted);font-weight:400;white-space:nowrap}
+tbody tr:last-child>*{border-bottom:0}
+</style>
+</head>
+<body>
+<main>
+<h1><code>lazy val</code> vs by-name parameters vs <code>Lazy[A]</code></h1>
+
+<p>All three defer a computation. They differ in when it runs, how many times it runs, and whether the deferral is visible in the type. In evaluation-strategy terms, a <code>lazy val</code> is call-by-need bound at a definition, a by-name parameter is call-by-name, and a <code>Lazy[A]</code> turns a thunk into a value, memoized or not depending on the implementation.</p>
+
+<p>The standard library has no <code>Lazy[A]</code>. Here it means a wrapper such as <code>cats.Eval</code> or <code>scalaz.Need</code>/<code>scalaz.Name</code>, or the hand-written equivalent sketched below. Not to be confused with <code>shapeless.Lazy</code>, which defers implicit resolution, or <code>LazyList</code>, which is a lazy sequence.</p>
+
+<div class="tw" tabindex="0" role="region" aria-label="Comparison table">
+<table>
+<thead><tr><th>Property</th><th><code>lazy val</code></th><th>by-name <code>=> A</code></th><th><code>Lazy[A]</code></th></tr></thead>
+<tbody>
+<tr><th scope="row">Strategy</th><td>call-by-need</td><td>call-by-name</td><td>call-by-need or call-by-name, per implementation</td></tr>
+<tr><th scope="row">Evaluated</th><td>on first access</td><td>on every reference in the callee</td><td>when explicitly forced with <code>.value</code></td></tr>
+<tr><th scope="row">Evaluations</th><td>at most once</td><td>zero to n</td><td>at most once if memoized, else once per force</td></tr>
+<tr><th scope="row">Allowed in</th><td>member or local definitions</td><td><code>def</code> and function parameters</td><td>any value position: field, collection, return type, type argument</td></tr>
+<tr><th scope="row">Composable</th><td>no</td><td>no</td><td>yes, <code>map</code>/<code>flatMap</code> without forcing</td></tr>
+<tr><th scope="row">Forcing</th><td>implicit</td><td>implicit</td><td>explicit</td></tr>
+<tr><th scope="row">Thread safety</th><td>initialization is synchronized</td><td>n/a, runs wherever the callee evaluates it</td><td>depends on the implementation</td></tr>
+<tr><th scope="row">Overhead</th><td>flag check per access, bitmap field</td><td>one <code>Function0</code> per call</td><td>wrapper and closure per node</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 class="lv"><code>lazy val</code></h2>
+
+<p>Evaluated on first access, then cached.</p>
+
+<pre><code>class Service(cfg: Config) {
+  lazy val client: HttpClient = {
+    println("init")
+    HttpClient(cfg.url)
+  }
+}
+
+val s = new Service(cfg)  // nothing runs
+s.client                  // prints "init"
+s.client                  // cached, no print</code></pre>
+
+<ul>
+<li>The initializer runs at most once. The result is stored in a field guarded by a flag (a shared bitmap field in Scala 2), so every access pays a flag check.</li>
+<li>Initialization is thread-safe. Scala 2 synchronizes on the enclosing instance while the initializer runs, which blocks other synchronized access to that instance. Scala 3.3+ uses a CAS-based scheme and doesn’t lock <code>this</code>. Initializers that depend on each other cyclically recurse forever, or can deadlock when two threads enter them in opposite order.</li>
+<li>If the initializer throws, nothing is cached. The next access runs it again.</li>
+<li>Only definitions can be lazy: members of classes, objects and traits, and local definitions in blocks. Method and constructor parameters can’t.</li>
+<li>Use for expensive or optional member state, and to break initialization-order dependencies in traits and objects. Avoid for values that must be recomputed or released.</li>
+</ul>
+
+<h2 class="bn">By-name parameters</h2>
+
+<p>With <code>def f(x: => A)</code> the argument isn’t evaluated at the call. It is evaluated at each reference to <code>x</code> in the body, and never if <code>x</code> isn’t referenced.</p>
+
+<pre><code>def twice(x: => Int): Int = x + x
+
+twice { println("eval"); 21 }  // prints "eval" twice, returns 42
+
+def debug(msg: => String): Unit =
+  if (logger.isDebugEnabled) logger.debug(msg)  // msg built only when needed</code></pre>
+
+<p>Repeated evaluation is the usual pitfall, especially inside lambdas. Memoize with a local <code>lazy val</code> when the argument should run at most once:</p>
+
+<pre><code>def addAll(xs: List[Int], offset: => Int): List[Int] =
+  xs.map(_ + offset)         // offset evaluated once per element
+
+def addAllOnce(xs: List[Int], offset: => Int): List[Int] = {
+  lazy val o = offset        // at most once, and only if xs is non-empty
+  xs.map(_ + o)
+}</code></pre>
+
+<ul>
+<li>The compiler wraps the argument in a <code>Function0</code> at the call site and turns each reference to the parameter into an <code>apply()</code> call. The cost is one closure per call plus any repeated evaluation.</li>
+<li>No memoization. Side effects and exceptions happen at every evaluation, inside the callee’s control flow. The callee decides ordering, exception handling and thread, which is what <code>&amp;&amp;</code>, <code>||</code>, <code>Option.getOrElse</code>, <code>Try.apply</code> and <code>Future.apply</code> rely on.</li>
+<li>Only method and function parameters can be by-name. <code>val</code>, <code>var</code> and case class parameters can’t, <code>=> A*</code> isn’t allowed, and <code>=> A</code> isn’t a type, so it can’t be a type argument or be stored. <code>() => A</code> is the explicit equivalent.</li>
+<li>Passing it to another by-name parameter keeps it unevaluated. Passing it to a strict parameter forces it at that point.</li>
+</ul>
+<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<!-- 728x90 -->
+<ins class="adsbygoogle"
+     style="display:inline-block;width:728px;height:90px"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="2045626349"></ins>
+<script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<h2 class="lz"><code>Lazy[A]</code></h2>
+
+<p>By-name supplies the deferral, <code>lazy val</code> supplies the memoization. <code>Lazy[A]</code> combines both and makes the result a first-class value.</p>
+
+<pre><code>final class Lazy[+A] private (thunk: () => A) {
+  lazy val value: A = thunk()
+  def map[B](f: A => B): Lazy[B]           = Lazy(f(value))
+  def flatMap[B](f: A => Lazy[B]): Lazy[B] = Lazy(f(value).value)
+}
+object Lazy {
+  def apply[A](a: => A): Lazy[A] = new Lazy(() => a)
+}
+
+val a = Lazy { println("a"); 1 }
+val b = a.map(_ + 1)  // nothing printed
+b.value               // prints "a", returns 2
+b.value               // cached</code></pre>
+
+<ul>
+<li>First-class. Reading a lazy val or a by-name parameter forces it, so neither can be passed around still deferred. A <code>Lazy[A]</code> can be stored in fields and collections, returned, and used as a constructor or type argument without forcing.</li>
+<li>Composable. <code>map</code> and <code>flatMap</code> build new deferred computations, which also enables for-comprehensions. Forcing is explicit via <code>.value</code>, so evaluation points are visible in the code.</li>
+<li>Memoization is a choice. <code>Eval.later</code> and <code>Need</code> memoize. <code>Eval.always</code> and <code>Name</code> re-evaluate on each <code>.value</code>. <code>Eval.now</code> is eager.</li>
+<li>Stack safety. The sketch’s <code>flatMap</code> forces recursively, so long chains overflow the stack. <code>cats.Eval</code> trampolines <code>flatMap</code> and provides <code>Eval.defer</code> for stack-safe recursion.</li>
+<li>Memory. The sketch keeps <code>thunk</code>, and everything it captured, after forcing. <code>cats.Eval</code> drops the closure once the value is computed.</li>
+<li>Cost. A wrapper and a closure per node, more for each <code>map</code>/<code>flatMap</code>. Thread safety comes from the underlying storage; the sketch inherits it from <code>lazy val</code>.</li>
+</ul>
+
+<h2>Choosing</h2>
+
+<ul>
+<li><code>lazy val</code>: one value, computed at most once, read transparently as a member or local.</li>
+<li>By-name: the callee should be able to skip, repeat or wrap the evaluation (control flow, error handling, logging), and re-evaluation is acceptable or intended.</li>
+<li><code>Lazy[A]</code>/<code>Eval</code>: the deferred computation must be stored, passed or composed, or you need explicit forcing points, stack safety or a memoization policy.</li>
+</ul>
+</main>
+<script>
+document.querySelectorAll('pre code').forEach(function(el){
+  var esc=function(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;')};
+  var re=/(\/\/.*)|("(?:[^"\\]|\\.)*")|\b(lazy|val|var|def|class|object|trait|final|private|new|extends|with|case|if|else|match|try|catch|throw|type|this|true|false|null|import)\b|\b(\d+)\b/g;
+  el.innerHTML=esc(el.textContent).replace(re,function(m,c,s,k,n){
+    return '<span class="'+(c?'c':s?'s':k?'k':'n')+'">'+m+'</span>';
+  });
+});
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6354658871288161"
+     crossorigin="anonymous"></script>
+<!-- responsive2 -->
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="1619168262"
+     data-ad-format="auto"
+     data-full-width-responsive="true"></ins>
+<script>
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<script type="text/javascript">
+var sc_project=9411562; 
+var sc_invisible=1; 
+var sc_security="cb2fda34"; 
+var scJsHost = (("https:" == document.location.protocol) ?
+"https://secure." : "http://www.");
+document.write("<sc"+"ript type='text/javascript' src='" +
+scJsHost+
+"statcounter.com/counter/counter.js'></"+"script>");
+</script>
+<noscript><div class="statcounter"><a title="web analytics"
+href="http://statcounter.com/" target="_blank"><img
+class="statcounter"
+src="http://c.statcounter.com/9411562/0/cb2fda34/1/"
+alt="web analytics"></a></div></noscript>
+</body>
+</html>
