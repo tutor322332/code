@@ -71,7 +71,15 @@ render :: Showable -> String
 render (MkShowable a) = show a</code></pre>
 
 <p>The mechanism is the same in all three. Whoever chooses instantiates the variable. Whoever does not receives a fresh rigid (skolem) type variable and may rely only on the constraints in scope.</p>
-
+<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<!-- 728x90 -->
+<ins class="adsbygoogle"
+     style="display:inline-block;width:728px;height:90px"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="2045626349"></ins>
+<script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
 <h2>Rank-N types</h2>
 
 <p>GHC does not infer polymorphic types for lambda-bound variables. Without the signature on <code>both</code>, <code>f</code> would be inferred monomorphic and <code>f xs, f s</code> would fail to type-check. With the signature, GHC checks the definition against it and brings <code>f</code> into scope with its polymorphic type.</p>
@@ -132,15 +140,7 @@ fromEx :: Showable -> Showable'
 fromEx (MkShowable a) = Showable' (\k -> k a)</code></pre>
 
 <p>The encoded form is a newtype, it needs no extra pattern-matching rules, and it can be unpacked anywhere by applying it to a continuation. The cost is a rank-3 constructor type and a continuation at every use site.</p>
-<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
-<!-- 728x90 -->
-<ins class="adsbygoogle"
-     style="display:inline-block;width:728px;height:90px"
-     data-ad-client="ca-pub-6354658871288161"
-     data-ad-slot="2045626349"></ins>
-<script>
-(adsbygoogle = window.adsbygoogle || []).push({});
-</script>
+
 
 <h2>Side by side</h2>
 
