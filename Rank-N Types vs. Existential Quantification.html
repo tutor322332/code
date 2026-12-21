@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rank-N Types vs. Existential Quantification in Haskell</title>
+<meta property="og:image" content="https://wiki.haskell.org/wikiupload/4/4a/HaskellLogoStyPreview-1.png" />
+<meta name="Description" content="Rank-N Types vs. Existential Quantification in Haskell">
+
+<style>
+:root{
+  --bg:#14131c;--fg:#d6d3e0;--head:#f3f1fa;--muted:#9a96ad;
+  --line:#2f2c3f;--panel:#1c1a27;--accent:#b8a6ff;
+  color-scheme:dark;box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+}
+html{scroll-padding-top:env(safe-area-inset-top,0px);-webkit-text-size-adjust:100%}
+*,*::before,*::after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif}
+main{max-width:46rem;margin:0 auto;padding:4rem 1.25rem 5rem}
+h1{color:var(--head);font-size:2.1rem;line-height:1.2;letter-spacing:-.02em;margin:0 0 1.75rem}
+h2{color:var(--head);font-size:1.35rem;line-height:1.3;letter-spacing:-.01em;margin:3rem 0 .75rem}
+p{margin:0 0 1rem}
+a{color:var(--accent)}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:.88em}
+:not(pre)>code{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:.1em .35em;color:var(--head)}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:1rem 1.1rem;margin:0 0 1.25rem;overflow-x:auto;max-width:100%;line-height:1.55;tab-size:2}
+pre code{font-size:inherit;color:var(--fg)}
+.scroll{overflow-x:auto;margin:0 0 1.25rem}
+table{border-collapse:collapse;width:100%;min-width:36rem;font-size:.94rem}
+th,td{text-align:left;vertical-align:top;padding:.6rem .8rem;border-bottom:1px solid var(--line)}
+thead th{color:var(--head);border-bottom-color:var(--muted)}
+tbody th{font-weight:500;color:var(--head);white-space:nowrap}
+ul{margin:0 0 1rem;padding-left:1.25rem}
+li{margin-bottom:.5rem}
+</style>
+</head>
+<body>
+<main>
+<article>
+
+<h1>Rank-N Types vs. Existential Quantification in Haskell</h1>
+
+<p>Both features are about where a <code>forall</code> sits, and therefore about who gets to choose a type variable. They are closely related: an existential type can be encoded with a rank-2 type, so the practical choice is mostly about what each form lets you write and what it costs.</p>
+
+<h2>Who chooses the type</h2>
+
+<p>In an ordinary rank-1 signature the caller instantiates the variable, and the implementation must work for every instantiation.</p>
+
+<pre><code>id' :: forall a. a -> a          -- caller picks a</code></pre>
+
+<p>Rank-N types move the quantifier into an argument. The callee now picks <code>a</code>, possibly at several types, and the supplied argument must work for every <code>a</code>.</p>
+
+<pre><code>{-# LANGUAGE RankNTypes #-}
+
+both :: (forall a. [a] -> Int) -> ([Int], String) -> (Int, Int)
+both f (xs, s) = (f xs, f s)     -- callee picks a = Int, then a = Char
+
+both length ([1,2,3], "ab")      -- (3,2)</code></pre>
+
+<p>Existential quantification puts the quantifier on a data constructor. The producer, the expression applying the constructor, picks <code>a</code>. The consumer, the pattern match, must work for every <code>a</code>.</p>
+
+<pre><code>{-# LANGUAGE ExistentialQuantification #-}
+
+data Showable = forall a. Show a => MkShowable a
+
+xs :: [Showable]
+xs = [MkShowable (1 :: Int), MkShowable "two", MkShowable (Just True)]
+
+render :: Showable -> String
+render (MkShowable a) = show a</code></pre>
+
+<p>The mechanism is the same in all three. Whoever chooses instantiates the variable. Whoever does not receives a fresh rigid (skolem) type variable and may rely only on the constraints in scope.</p>
+
+<h2>Rank-N types</h2>
+
+<p>GHC does not infer polymorphic types for lambda-bound variables. Without the signature on <code>both</code>, <code>f</code> would be inferred monomorphic and <code>f xs, f s</code> would fail to type-check. With the signature, GHC checks the definition against it and brings <code>f</code> into scope with its polymorphic type.</p>
+
+<p>The standard use is scoping a type so it cannot escape:</p>
+
+<pre><code>runST :: (forall s. ST s a) -> a
+
+runST (newSTRef 0)    -- rejected: s would escape its scope</code></pre>
+
+<p><code>newSTRef 0</code> has type <code>ST s (STRef s Int)</code>, but <code>a</code> was fixed outside the scope of <code>s</code> and cannot mention it. Other common uses are natural transformations (<code>type f ~> g = forall x. f x -> g x</code>), van Laarhoven lenses (<code>type Lens s a = forall f. Functor f =&gt; (a -> f a) -> s -> f s</code>), and Church encodings.</p>
+
+<p>Two constraints to know:</p>
+
+<ul>
+<li>Polymorphic types cannot instantiate ordinary type variables. <code>[forall a. a -> a]</code> needs <code>ImpredicativeTypes</code> (Quick Look, GHC 9.2+) or a newtype wrapper.</li>
+<li>Since GHC 9.0, subsumption is simplified: <code>Int -> forall a. a -> a</code> and <code>forall a. Int -> a -> a</code> are not interchangeable, and a mismatch needs explicit eta-expansion.</li>
+</ul>
+
+<h2>Existential types</h2>
+
+<p>The constructor itself has an ordinary rank-1 type, <code>MkShowable :: forall a. Show a =&gt; a -> Showable</code>. The variable is existential only on elimination, because <code>a</code> does not appear in the result type. The <code>Show a</code> dictionary is stored in the constructor next to the value, so a match gives the consumer both.</p>
+
+<p>The consumer may use the value only through its constraints, and the hidden type cannot leave the match:</p>
+
+<pre><code>unwrap (MkShowable a) = a    -- rejected: a would escape its scope</code></pre>
+
+<p>Restrictions:</p>
+
+<ul>
+<li>Existential constructors must be declared with <code>data</code>, not <code>newtype</code>.</li>
+<li>Fields that mention the hidden variable get no usable selector function.</li>
+<li>Pattern bindings in <code>let</code> and <code>where</code> are rejected. Use <code>case</code> or a function argument.</li>
+<li>A <code>deriving</code> clause is rejected. Write the instance by hand or use standalone deriving.</li>
+</ul>
+
+<p>Typical uses are heterogeneous collections, <code>SomeException</code>, and hiding internal state behind a type that exposes only operations on it:</p>
+
+<pre><code>data Stream a = forall s. Stream (s -> Maybe (a, s)) s
+
+mapS :: (a -> b) -> Stream a -> Stream b
+mapS f (Stream step s0) = Stream (fmap (\(a, s) -> (f a, s)) . step) s0</code></pre>
+
+<h2>Encoding one with the other</h2>
+
+<p>A function out of an existential, <code>(exists a. F a) -> r</code>, is the same thing as a function <code>forall a. F a -> r</code>. Applying that to the existential itself gives the encoding:</p>
+
+<pre><code>exists a. F a   ≅   forall r. (forall a. F a -> r) -> r</code></pre>
+
+<p>For <code>Showable</code>:</p>
+
+<pre><code>newtype Showable' = Showable' (forall r. (forall a. Show a => a -> r) -> r)
+
+toEx :: Showable' -> Showable
+toEx (Showable' k) = k MkShowable
+
+fromEx :: Showable -> Showable'
+fromEx (MkShowable a) = Showable' (\k -> k a)</code></pre>
+
+<p>The encoded form is a newtype, it needs no extra pattern-matching rules, and it can be unpacked anywhere by applying it to a continuation. The cost is a rank-3 constructor type and a continuation at every use site.</p>
+<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<!-- 728x90 -->
+<ins class="adsbygoogle"
+     style="display:inline-block;width:728px;height:90px"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="2045626349"></ins>
+<script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<h2>Side by side</h2>
+
+<div class="scroll">
+<table>
+<thead>
+<tr><th></th><th>Rank-N</th><th>Existential</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Quantifier sits in</th><td>An argument or field type</td><td>A data constructor declaration</td></tr>
+<tr><th scope="row">Who picks the type</th><td>The code using the argument</td><td>The code applying the constructor</td></tr>
+<tr><th scope="row">Who must be generic</th><td>The code supplying the argument</td><td>The code matching on the constructor</td></tr>
+<tr><th scope="row">Extension</th><td><code>RankNTypes</code></td><td><code>ExistentialQuantification</code> or <code>GADTs</code></td></tr>
+<tr><th scope="row">Annotations</th><td>Required for polymorphic binders</td><td>None to construct or match</td></tr>
+<tr><th scope="row"><code>newtype</code></th><td>Allowed</td><td>Not allowed</td></tr>
+<tr><th scope="row">Class constraints</th><td>Dictionary passed as an argument</td><td>Dictionary stored in the constructor</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Choosing</h2>
+
+<ul>
+<li>Use an existential when a value of a hidden type must be stored or returned: heterogeneous containers, abstract state inside a record or stream, exception hierarchies.</li>
+<li>Use a rank-N argument when a function must be applied at several types inside the callee, or when a type must not escape a scope, as with <code>runST</code>.</li>
+<li>A rank-2 continuation API such as <code>withX :: (forall s. X s -> r) -> r</code> guarantees the hidden type does not escape and exposes no constructor. An existential value can be stored and passed around after construction.</li>
+<li>If the only operations on the hidden value are class methods, the existential is isomorphic to the results of those methods. <code>Showable</code> carries no more information than <code>String</code>. Store the results, or a record of functions, instead.</li>
+</ul>
+
+</article>
+</main>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6354658871288161"
+     crossorigin="anonymous"></script>
+<!-- responsive2 -->
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="1619168262"
+     data-ad-format="auto"
+     data-full-width-responsive="true"></ins>
+<script>
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<script type="text/javascript">
+var sc_project=9411562; 
+var sc_invisible=1; 
+var sc_security="cb2fda34"; 
+var scJsHost = (("https:" == document.location.protocol) ?
+"https://secure." : "http://www.");
+document.write("<sc"+"ript type='text/javascript' src='" +
+scJsHost+
+"statcounter.com/counter/counter.js'></"+"script>");
+</script>
+<noscript><div class="statcounter"><a title="web analytics"
+href="http://statcounter.com/" target="_blank"><img
+class="statcounter"
+src="http://c.statcounter.com/9411562/0/cb2fda34/1/"
+alt="web analytics"></a></div></noscript>
+</body>
+</html>
