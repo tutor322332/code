@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Events + Listeners vs. Jobs for Side Effects in Laravel</title>
+<meta property="og:image" content="https://upload.wikimedia.org/wikipedia/commons/thumb/9/9a/Laravel.svg/60px-Laravel.svg.png" />
+<meta name="Description" content="Events + Listeners vs. Jobs for Side Effects in Laravel">
+
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#11141b;--panel:#191e28;--line:#2c3443;--text:#ccd3de;--head:#f4f6fa;--job:#efb35e;--event:#66c2e0;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--text);font:1.0625rem/1.7 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:48rem;margin:auto;padding:4rem 1.25rem 6rem}
+h1,h2,th{color:var(--head)}
+h1{font-size:clamp(2rem,5vw,2.9rem);line-height:1.15;letter-spacing:-.02em;margin:0 0 2rem;text-wrap:balance}
+h2{font-size:1.45rem;line-height:1.3;margin:3.5rem 0 1rem}
+li{margin-bottom:.6rem}
+code{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.88em}
+:not(pre)>code{background:var(--panel);border-radius:4px;padding:.1em .3em;overflow-wrap:anywhere}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:1rem 1.1rem;overflow-x:auto;line-height:1.6;margin:1.25rem 0;min-width:0}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:1rem;margin:1.25rem 0}
+.pair pre{margin:0;border-top:3px solid var(--job)}
+.pair pre+pre{border-top-color:var(--event)}
+@media(min-width:68rem){.pair{margin-inline:-8rem}}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.95rem}
+th,td{text-align:left;vertical-align:top;padding:.65rem .75rem;border-bottom:1px solid var(--line)}
+thead th:nth-child(2){color:var(--job)}
+thead th:nth-child(3){color:var(--event)}
+.hljs-keyword{color:#c99cec}.hljs-string{color:#a8d48a}.hljs-comment{color:#8490a5}.hljs-title{color:#85b8ff}.hljs-variable{color:#f0c9a0}
+</style>
+</head>
+<body>
+<main>
+<h1>Events + Listeners vs. Jobs for Side Effects in Laravel</h1>
+
+<p>A job is a command: the caller names the work to be done. An event is a fact: the caller reports what happened, and listeners decide what to do about it. Both can run on the same queue and workers. The main difference is <strong>who owns the list of side effects</strong>.</p>
+
+<h2>The same side effects, two ways</h2>
+<div class="pair">
+<pre><code class="language-php">// Jobs: the caller lists the work
+$order = DB::transaction(
+    fn () => Order::create($data)
+);
+
+SendOrderConfirmation::dispatch($order);
+SyncOrderToErp::dispatch($order);</code></pre>
+<pre><code class="language-php">// Event: the caller states the fact
+$order = DB::transaction(
+    fn () => Order::create($data)
+);
+
+OrderPlaced::dispatch($order);</code></pre>
+</div>
+<pre><code class="language-php">// app/Listeners/SyncOrderToErp.php
+class SyncOrderToErp implements ShouldQueue
+{
+    public $tries = 5;
+    public $backoff = [10, 60, 300];
+
+    public function __construct(private ErpClient $erp) {}
+
+    public function handle(OrderPlaced $event): void
+    {
+        $this->erp->push($event->order);
+    }
+
+    public function failed(OrderPlaced $event, Throwable $e): void
+    {
+        report($e);
+    }
+}</code></pre>
+<p>Laravel discovers listeners in <code>app/Listeners</code> from the type hint on <code>handle()</code>. Queued listeners support retries, backoff, timeouts, middleware and <code>ShouldBeUnique</code>. Unlike a job’s <code>handle()</code>, a listener’s receives only the event, so inject services through the constructor.</p>
+
+<h2>What runs, and what fails</h2>
+<ul>
+<li>A listener without <code>ShouldQueue</code> runs inline during <code>dispatch()</code>. If it throws, later listeners are skipped and the exception reaches the caller, possibly after the order has been committed.</li>
+<li>Each queued listener becomes its own job. A failing ERP sync retries without resending the email, the same isolation you get from separate jobs.</li>
+<li>Don’t rely on completion order between queued listeners, especially with several workers.</li>
+<li>Queued work can run more than once. Make handlers idempotent, for example by sending an idempotency key to external APIs. A uniqueness lock is not a substitute.</li>
+<li><code>SerializesModels</code> stores the model’s ID and reloads it in the worker. Values that must reflect the moment of the event, such as the order total, belong on the event or job as scalars.</li>
+</ul>
+
+<h2>Transactions</h2>
+<p>A worker can pick up queued work before the surrounding transaction commits, then find missing or stale data. An outer transaction around your code causes this even when dispatch looks safely placed.</p>
+<pre><code class="language-php">// Job
+SyncOrderToErp::dispatch($order)->afterCommit();
+
+// Event: defers every listener, synchronous ones included
+class OrderPlaced implements ShouldDispatchAfterCommit { /* ... */ }
+
+// Listener: defers only this queued listener
+class SyncOrderToErp implements ShouldQueueAfterCommit { /* ... */ }</code></pre>
+<p>A rollback discards the pending work. After-commit is still not atomic: if the process dies between the commit and the queue push, the side effect is lost. When that is unacceptable, write an outbox row inside the transaction and publish it from a separate process.</p>
+
+<h2>Ordering, chains and batches</h2>
+<p>Separate listeners are a poor way to express “B only after A succeeds”, and the event system doesn’t compose them into chains or batches. Use jobs:</p>
+<pre><code class="language-php">Bus::chain([
+    new ReserveStock($order),
+    new CapturePayment($order),
+    new CreateShipment($order),
+])->dispatch();</code></pre>
+<p>A failed step stops the chain. A listener can start the chain, which keeps the trigger decoupled and the workflow explicit.</p>
+<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<!-- 728x90 -->
+<ins class="adsbygoogle"
+     style="display:inline-block;width:728px;height:90px"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="2045626349"></ins>
+<script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<h2>Testing</h2>
+<div class="pair">
+<pre><code class="language-php">// Jobs
+Queue::fake();
+
+$this->post('/orders', $payload);
+
+Queue::assertPushed(SyncOrderToErp::class);</code></pre>
+<pre><code class="language-php">// Events: assert the fact and the wiring
+Event::fake([OrderPlaced::class]);
+
+$this->post('/orders', $payload);
+
+Event::assertDispatched(OrderPlaced::class);
+Event::assertListening(
+    OrderPlaced::class,
+    SyncOrderToErp::class
+);</code></pre>
+</div>
+<p>Test listener behavior by calling <code>handle()</code> with a constructed event. Pass class names to <code>Event::fake()</code>, because a bare fake also silences model events.</p>
+
+<h2>How to choose</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Concern</th><th>Job</th><th>Event + listener</th></tr></thead>
+<tbody>
+<tr><th>Caller knows what runs</th><td>Yes</td><td>No</td></tr>
+<tr><th>Adding a side effect</th><td>Edit the caller</td><td>Add a listener</td></tr>
+<tr><th>Reactions</th><td>Each dispatched explicitly</td><td>Zero to many</td></tr>
+<tr><th>Ordered steps and batches</th><td><code>Bus::chain</code>, <code>Bus::batch</code></td><td>Dispatch them from a listener</td></tr>
+<tr><th>Retries and failure hooks</th><td>Per job</td><td>Per queued listener</td></tr>
+<tr><th>Tracing the flow</th><td>Follow the call</td><td><code>php artisan event:list</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Use a job</strong> when the operation is incomplete without the work, when order matters, or when there is one known consequence.</p>
+<p><strong>Use an event</strong> when other modules react to something yours did, and yours should still be correct if those reactions are removed.</p>
+<p>If the same work must also run from a command or a retry button, put it in a job and make the listener a thin synchronous adapter:</p>
+<pre><code class="language-php">class QueueErpSync
+{
+    public function handle(OrderPlaced $event): void
+    {
+        SyncOrderToErp::dispatch($event->order);
+    }
+}</code></pre>
+
+<h2>Pitfalls</h2>
+<ul>
+<li><strong>Critical work hidden in a listener.</strong> Removing or unregistering it breaks a business rule without any change to the caller.</li>
+<li><strong>Imperative event names.</strong> <code>SendInvoiceRequested</code> with one listener is a job with an extra hop.</li>
+<li><strong>Double registration.</strong> Calling <code>Event::listen()</code> for a listener that discovery already found runs it twice.</li>
+<li><strong>Event cascades.</strong> Listeners that dispatch further events are hard to trace and can loop.</li>
+</ul>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script>if (window.hljs) hljs.highlightAll();</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6354658871288161"
+     crossorigin="anonymous"></script>
+<!-- responsive2 -->
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="1619168262"
+     data-ad-format="auto"
+     data-full-width-responsive="true"></ins>
+<script>
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<script type="text/javascript">
+var sc_project=9411562; 
+var sc_invisible=1; 
+var sc_security="cb2fda34"; 
+var scJsHost = (("https:" == document.location.protocol) ?
+"https://secure." : "http://www.");
+document.write("<sc"+"ript type='text/javascript' src='" +
+scJsHost+
+"statcounter.com/counter/counter.js'></"+"script>");
+</script>
+<noscript><div class="statcounter"><a title="web analytics"
+href="http://statcounter.com/" target="_blank"><img
+class="statcounter"
+src="http://c.statcounter.com/9411562/0/cb2fda34/1/"
+alt="web analytics"></a></div></noscript>
+</body>
+</html>
