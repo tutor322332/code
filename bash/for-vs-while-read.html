@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>for loop over $@ / array vs while read / process substitution in bash</title>
+<meta property="og:image" content="https://d33wubrfki0l68.cloudfront.net/a49c5f63d431650c696cfd10cb70c880726281df/c9f07/img/logo.png" />
+<meta name="Description" content="for loop over $@ / array vs while read / process substitution in bash">
+
+<style>
+:root{color-scheme:light;--bg:#fff;--fg:#1b1f23;--dim:#5d6975;--code:#f3f5f7;--line:#d5dbe1}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#14171a;--fg:#dde2e7;--dim:#939faa;--code:#1e2328;--line:#343b42}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:46rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
+h1{font-size:1.75rem;line-height:1.25;margin:0 0 1.5rem}
+h2{font-size:1.2rem;line-height:1.35;margin:2.5rem 0 .75rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.875em}
+code{background:var(--code);padding:.1em .3em;border-radius:3px;overflow-wrap:anywhere}
+h1 code,h2 code{background:none;padding:0;font-size:.95em}
+pre{background:var(--code);padding:.9rem 1rem;overflow-x:auto;border-radius:4px;line-height:1.5}
+pre code{background:none;padding:0;font-size:1em;overflow-wrap:normal}
+pre i{font-style:normal;color:var(--dim)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:38rem;font-size:.9rem}
+th,td{text-align:left;vertical-align:top;padding:.45rem .6rem;border-bottom:1px solid var(--line)}
+</style>
+</head>
+<body>
+<main>
+<h1><code>for</code> loop over <code>$@</code> / array vs <code>while read</code> / process substitution in bash</h1>
+
+<p><code>for</code> iterates over a list of words that is fully expanded before the first iteration. <code>while read</code> consumes a stream one record at a time. If the data is already in positional parameters or an array, use <code>for</code>. If it comes from a file or command, use <code>while read</code>, or load it into an array first.</p>
+
+<h2><code>for</code> over <code>"$@"</code> and arrays</h2>
+<pre><code>set -- 'a b' '*.txt' ''
+for x in "$@"; do printf '&lt;%s&gt;\n' "$x"; done
+<i># &lt;a b&gt;
+# &lt;*.txt&gt;
+# &lt;&gt;</i>
+
+for x in "${arr[@]}"; do ...; done    <i># each element</i>
+for i in "${!arr[@]}"; do ...; done   <i># each index or key</i></code></pre>
+<p>Quoting decides what the loop sees:</p>
+<ul>
+<li><code>"$@"</code> and <code>"${arr[@]}"</code> produce exactly one word per element, including empty ones. With no elements, the body does not run.</li>
+<li><code>"$*"</code> and <code>"${arr[*]}"</code> join everything into one word, separated by the first character of <code>IFS</code>.</li>
+<li>Unquoted forms apply word splitting and globbing to every element and drop empty ones.</li>
+</ul>
+<p><code>for x; do</code> is shorthand for <code>for x in "$@"; do</code>. Calling <code>shift</code> or changing the array inside the loop does not affect the list being iterated. Use <code>"${!arr[@]}"</code> rather than counting from 0 to <code>${#arr[@]}</code>, because indexed arrays can be sparse. Associative array order is unspecified.</p>
+<p>Before bash 4.4, expanding an empty array under <code>set -u</code> is an error. The portable form is <code>${arr[@]+"${arr[@]}"}</code>.</p>
+
+<h2>Do not use <code>for</code> to read lines</h2>
+<pre><code>for line in $(cat file); do ...; done   <i># wrong</i></code></pre>
+<p>This splits on <code>IFS</code> (spaces, tabs and newlines by default), glob-expands the results and holds the whole output in memory. Setting <code>IFS=$'\n'</code> still drops empty lines and still globs. For filenames, glob directly instead of parsing <code>ls</code>:</p>
+<pre><code>shopt -s nullglob   <i># no match means zero iterations</i>
+for f in ./*.log; do gzip -- "$f"; done</code></pre>
+<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<!-- 728x90 -->
+<ins class="adsbygoogle"
+     style="display:inline-block;width:728px;height:90px"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="2045626349"></ins>
+<script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+<h2><code>while read</code></h2>
+<pre><code>while IFS= read -r line || [[ -n $line ]]; do
+  printf '%s\n' "$line"
+done &lt; file</code></pre>
+<ul>
+<li><code>IFS=</code> keeps leading and trailing whitespace.</li>
+<li><code>-r</code> keeps backslashes literal.</li>
+<li><code>|| [[ -n $line ]]</code> handles a final line with no newline, where <code>read</code> fills the variable but returns non-zero.</li>
+</ul>
+<p>To split fields, name several variables; the last one receives the remainder.</p>
+<pre><code>while IFS=: read -r user _ uid _; do
+  printf '%s %s\n' "$user" "$uid"
+done &lt; /etc/passwd</code></pre>
+<p>Tab counts as IFS whitespace, so consecutive tabs collapse and empty TSV fields are lost. For arbitrary filenames, use NUL-delimited records:</p>
+<pre><code>while IFS= read -r -d '' f; do
+  printf '%q\n' "$f"
+done &lt; &lt;(find . -type f -print0)</code></pre>
+
+<h2>Pipe vs. process substitution</h2>
+<p>Each part of a pipeline normally runs in a subshell, so changes made by a piped loop disappear when it ends.</p>
+<pre><code>n=0
+printf 'a\nb\n' | while read -r _; do ((++n)); done
+echo "$n"   <i># 0</i>
+
+n=0
+while read -r _; do ((++n)); done &lt; &lt;(printf 'a\nb\n')
+echo "$n"   <i># 2</i></code></pre>
+<p>The same applies to <code>cd</code>, <code>exit</code> and <code>return</code>: in a piped loop they affect only the subshell. <code>&lt;(cmd)</code> expands to a path such as <code>/dev/fd/63</code>, and the first <code>&lt;</code> redirects from it, so the space between them is required.</p>
+<p><code>shopt -s lastpipe</code> (bash 4.2+) also keeps the last pipeline segment in the current shell, but only while job control is off, as in a typical script.</p>
+<p>A process substitution’s failure is invisible to <code>set -e</code> and <code>pipefail</code>. From bash 4.4 you can collect its status through <code>$!</code>, provided the loop body starts no other background process:</p>
+<pre><code>while IFS= read -r line; do
+  ...
+done &lt; &lt;(cmd)
+wait "$!" || echo 'cmd failed' &gt;&amp;2</code></pre>
+<p><code>done &lt;&lt;&lt; "$(cmd)"</code> also runs in the current shell, but it buffers all output, strips trailing newlines and appends one. Empty output therefore gives one iteration with an empty line.</p>
+
+<h2>The loop body shares stdin</h2>
+<p>Inside a redirected or piped <code>while read</code>, any command that reads stdin (<code>ssh</code>, <code>ffmpeg</code>, <code>cat</code>) consumes the remaining records. Feed the loop through another file descriptor:</p>
+<pre><code>while IFS= read -r -u 3 host; do
+  ssh "$host" uptime
+done 3&lt; hosts.txt</code></pre>
+<p>Alternatively, redirect that command: <code>ssh -n</code> or <code>cmd &lt; /dev/null</code>. A <code>for</code> loop does not have this problem.</p>
+
+<h2><code>mapfile</code>: read the stream, then use <code>for</code></h2>
+<pre><code>mapfile -t lines &lt; &lt;(cmd)          <i># bash 4.0+</i>
+mapfile -d '' -t files &lt; &lt;(find . -type f -print0)   <i># 4.4+</i>
+
+for line in "${lines[@]}"; do ...; done</code></pre>
+<p>Use this when you need a count, random access or more than one pass, or when the body needs the original stdin. It preserves empty lines, but nothing is processed until the producer finishes. macOS <code>/bin/bash</code> is 3.2 and has no <code>mapfile</code>:</p>
+<pre><code>lines=()
+while IFS= read -r line; do lines+=("$line"); done &lt; &lt;(cmd)</code></pre>
+
+<h2>Comparison</h2>
+<div class="scroll">
+<table>
+<tr><th></th><th><code>for</code> over array</th><th><code>cmd | while read</code></th><th><code>while read &lt; &lt;(cmd)</code></th><th><code>mapfile</code> + <code>for</code></th></tr>
+<tr><th>Runs in current shell</th><td>Yes</td><td>No, unless <code>lastpipe</code></td><td>Yes</td><td>Yes</td></tr>
+<tr><th>Streams input</th><td>No</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+<tr><th>Holds in memory</th><td>All items</td><td>One record</td><td>One record</td><td>All items</td></tr>
+<tr><th>Body’s stdin</th><td>Unchanged</td><td>The pipe</td><td>The substitution</td><td>Unchanged</td></tr>
+<tr><th>Producer status</th><td>Not applicable</td><td><code>PIPESTATUS</code>, <code>pipefail</code></td><td><code>wait $!</code> (4.4+)</td><td><code>wait $!</code> (4.4+)</td></tr>
+<tr><th>POSIX <code>sh</code></th><td><code>"$@"</code> only</td><td>Yes (no <code>-d</code>)</td><td>No</td><td>No</td></tr>
+</table>
+</div>
+<p><code>read</code> is slow on large input; on a pipe it reads one byte per system call. For pure text transformation, use <code>awk</code> or <code>sed</code> instead of a shell loop.</p>
+</main>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6354658871288161"
+     crossorigin="anonymous"></script>
+<!-- responsive2 -->
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="1619168262"
+     data-ad-format="auto"
+     data-full-width-responsive="true"></ins>
+<script>
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<script type="text/javascript">
+var sc_project=9411562; 
+var sc_invisible=1; 
+var sc_security="cb2fda34"; 
+var scJsHost = (("https:" == document.location.protocol) ?
+"https://secure." : "http://www.");
+document.write("<sc"+"ript type='text/javascript' src='" +
+scJsHost+
+"statcounter.com/counter/counter.js'></"+"script>");
+</script>
+<noscript><div class="statcounter"><a title="web analytics"
+href="http://statcounter.com/" target="_blank"><img
+class="statcounter"
+src="http://c.statcounter.com/9411562/0/cb2fda34/1/"
+alt="web analytics"></a></div></noscript>
+</body>
+</html>
