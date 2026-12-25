@@ -1,1 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interfaces vs. abstract classes in ABAP OO</title>
+<meta property="og:image" content="https://admin.ducatindia.com/tutorial/technology/1713598976599sap-abap.png" />
+<meta name="Description" content="Interfaces vs. abstract classes in ABAP OO">
 
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#101826;--panel:#0a101b;--line:#2b3850;--text:#d8e0ee;--head:#fff;--if:#63c7ec;--ab:#efb661}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.65 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:800px;margin:auto;padding:56px 20px 80px}
+h1,h2,h3{color:var(--head);line-height:1.2}
+h1{font-size:clamp(1.9rem,5vw,2.7rem);margin:0 0 28px}
+h2{font-size:1.45rem;margin:56px 0 16px;padding-left:14px;border-left:4px solid var(--line)}
+h2.if{border-color:var(--if)}h2.ab{border-color:var(--ab)}
+h3{font-size:1.08rem;margin:32px 0 6px}
+code,pre{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace}
+:not(pre)>code{font-size:.87em;background:var(--panel);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px;overflow-x:auto;font-size:.83rem;line-height:1.6}
+.k{color:#93b4ff}.s{color:#a6da95}.c{color:#8796b0}
+.scroll{overflow-x:auto}
+table{width:100%;min-width:580px;border-collapse:collapse;font-size:.92rem}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
+th{color:var(--head)}thead th:nth-child(2){color:var(--if)}thead th:nth-child(3){color:var(--ab)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:28px}
+.two>div{border-top:3px solid var(--if)}.two>div+div{border-color:var(--ab)}
+ul{padding-left:20px}li{margin:6px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Interfaces vs. abstract classes in ABAP OO</h1>
+<p>An interface is a pure contract: it declares components and contains no implementation. An abstract class is an incomplete class: it can implement some methods, hold state, and leave the rest to subclasses. Neither can be instantiated. The deciding constraint is that an ABAP class can implement any number of interfaces but inherit from only one direct superclass.</p>
+
+<h2>Comparison</h2>
+<div class="scroll">
+<table>
+<thead><tr><th></th><th>Interface</th><th>Abstract class</th></tr></thead>
+<tbody>
+<tr><th>Implementation</th><td>None</td><td>Concrete and abstract methods</td></tr>
+<tr><th>Multiplicity</th><td>Many per class</td><td>One direct superclass</td></tr>
+<tr><th>Visibility</th><td>Public only</td><td>Public, protected, private</td></tr>
+<tr><th>Constructors</th><td>None</td><td>Instance and static</td></tr>
+<tr><th>Static methods without implementation</th><td>Yes, via <code>CLASS-METHODS</code></td><td>No</td></tr>
+<tr><th>Adding a method later</th><td>Breaks implementers unless declared with <code>DEFAULT</code></td><td>Concrete: safe unless a subclass already uses the name. Abstract: breaks concrete subclasses</td></tr>
+<tr><th>ABAP Test Double Framework</th><td>Supported (global interfaces)</td><td>Not supported</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 class="if">Interface</h2>
+<p>All components are public. Besides methods, an interface can declare attributes, types, constants, events and other interfaces.</p>
+<pre><code>INTERFACE zif_discount PUBLIC.
+  TYPES amount TYPE p LENGTH 8 DECIMALS 2.
+  METHODS apply
+    IMPORTING gross      TYPE amount
+    RETURNING VALUE(net) TYPE amount.
+ENDINTERFACE.</code></pre>
+<p>Callers type their references against the interface, so any implementation can be substituted:</p>
+<pre><code>DATA discount TYPE REF TO zif_discount.
+discount = NEW zcl_volume_discount( ).
+DATA(net) = discount->apply( CONV #( 1200 ) ).</code></pre>
+<p>Interface components are qualified with <code>~</code>, so equally named methods from two interfaces don’t collide. Through a class reference, the call is <code>obj->zif_discount~apply( )</code> unless the class declares <code>ALIASES apply FOR zif_discount~apply</code>.</p>
+
+<h2 class="ab">Abstract class</h2>
+<p>This base class implements the contract, fixes the algorithm and delegates one step to subclasses (template method).</p>
+<pre><code>CLASS zcl_discount_base DEFINITION PUBLIC ABSTRACT.
+  PUBLIC SECTION.
+    INTERFACES zif_discount FINAL METHODS apply.
+  PROTECTED SECTION.
+    METHODS rate ABSTRACT
+      IMPORTING gross         TYPE zif_discount=>amount
+      RETURNING VALUE(result) TYPE decfloat34.
+ENDCLASS.
+
+CLASS zcl_discount_base IMPLEMENTATION.
+  METHOD zif_discount~apply.
+    IF gross <= 0.
+      RETURN.
+    ENDIF.
+    net = gross * ( 1 - rate( gross ) ).
+  ENDMETHOD.
+ENDCLASS.
+
+CLASS zcl_volume_discount DEFINITION PUBLIC
+  INHERITING FROM zcl_discount_base FINAL.
+  PROTECTED SECTION.
+    METHODS rate REDEFINITION.
+ENDCLASS.
+
+CLASS zcl_volume_discount IMPLEMENTATION.
+  METHOD rate.
+    result = COND #( WHEN gross >= 1000 THEN '0.05' ELSE 0 ).
+  ENDMETHOD.
+ENDCLASS.</code></pre>
+<p><code>FINAL METHODS apply</code> stops subclasses from bypassing the guard. <code>rate</code> is an extension point, not public API. Abstract methods can’t be private, and a redefinition can’t change the signature or visibility. Use <code>super->method( )</code> to call an inherited implementation.</p>
+<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<!-- 728x90 -->
+<ins class="adsbygoogle"
+     style="display:inline-block;width:728px;height:90px"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="2045626349"></ins>
+<script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<h2>ABAP-specific behavior</h2>
+<h3>Evolving an interface</h3>
+<p>A new method breaks existing implementers that don’t provide it. <code>DEFAULT</code>, available only in interfaces, makes implementation optional:</p>
+<pre><code>METHODS describe DEFAULT IGNORE
+  RETURNING VALUE(text) TYPE string.</code></pre>
+<p>With <code>DEFAULT IGNORE</code>, an unimplemented method behaves like an empty one. With <code>DEFAULT FAIL</code>, calling it raises <code>CX_SY_DYN_CALL_ILLEGAL_METHOD</code>.</p>
+<h3>Static methods</h3>
+<p>An interface’s <code>CLASS-METHODS</code> are implemented separately by each class. A class can’t declare an abstract static method, and static methods can’t be redefined.</p>
+<h3>Constructor dispatch</h3>
+<p>Don’t call hook methods from an abstract class’s <code>constructor</code>. While a superclass constructor runs, ABAP does not dispatch to subclass redefinitions, and an abstract method has no implementation to run.</p>
+
+<h2>Testing</h2>
+<p>Interfaces are easier to double. The framework generates the object, and a hand-written test class can use <code>PARTIALLY IMPLEMENTED</code> to stub only the methods it needs. An abstract class needs a test subclass that implements every abstract method.</p>
+<pre><code>" Interface: generated double
+DATA double TYPE REF TO zif_discount.
+double ?= cl_abap_testdouble=>create( 'ZIF_DISCOUNT' ).
+
+" Abstract class: subclass in the test include
+CLASS ltd_discount DEFINITION FOR TESTING
+  INHERITING FROM zcl_discount_base.
+  PROTECTED SECTION.
+    METHODS rate REDEFINITION.
+ENDCLASS.
+
+CLASS ltd_discount IMPLEMENTATION.
+  METHOD rate.
+    result = '0.10'.
+  ENDMETHOD.
+ENDCLASS.</code></pre>
+
+<h2>Choosing</h2>
+<div class="two">
+<div>
+<h3>Use an interface when</h3>
+<ul>
+<li>Callers should depend on behavior, not on a class hierarchy.</li>
+<li>Unrelated classes must provide the same operation.</li>
+<li>A class must satisfy several contracts.</li>
+<li>A framework requires one, as BAdIs do.</li>
+</ul>
+</div>
+<div>
+<h3>Use an abstract class when</h3>
+<ul>
+<li>Subclasses share code or state.</li>
+<li>A <code>FINAL</code> method must enforce the order of steps.</li>
+<li>Extension points should be protected.</li>
+<li>Every subtype is a true specialization of one concept.</li>
+</ul>
+</div>
+</div>
+<h3>Use both</h3>
+<p>Publish the interface as the type and offer the abstract class as an optional default implementation, as above. Callers reference only <code>zif_discount</code>. Classes that want the shared logic inherit from the base; classes that already have a superclass implement the interface directly.</p>
+</main>
+<script>
+const kw='ABSTRACT|ALIASES|CLASS|COND|CONV|DATA|DECIMALS|DEFAULT|DEFINITION|ELSE|ENDCLASS|ENDIF|ENDINTERFACE|ENDMETHOD|FINAL|FOR|FROM|IF|IGNORE|IMPLEMENTATION|IMPORTING|INHERITING|INTERFACE|INTERFACES|LENGTH|METHOD|METHODS|NEW|PROTECTED|PUBLIC|REDEFINITION|REF|RETURN|RETURNING|SECTION|TESTING|THEN|TO|TYPE|TYPES|VALUE|WHEN';
+const re=new RegExp(`('[^'\\n]*')|(".*$)|\\b(${kw})\\b`,'gm');
+document.querySelectorAll('pre code').forEach(el=>{
+  el.innerHTML=el.innerHTML.replace(re,(m,s,c)=>`<span class="${s?'s':c?'c':'k'}">${m}</span>`);
+});
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6354658871288161"
+     crossorigin="anonymous"></script>
+<!-- responsive2 -->
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="1619168262"
+     data-ad-format="auto"
+     data-full-width-responsive="true"></ins>
+<script>
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<script type="text/javascript">
+var sc_project=9411562; 
+var sc_invisible=1; 
+var sc_security="cb2fda34"; 
+var scJsHost = (("https:" == document.location.protocol) ?
+"https://secure." : "http://www.");
+document.write("<sc"+"ript type='text/javascript' src='" +
+scJsHost+
+"statcounter.com/counter/counter.js'></"+"script>");
+</script>
+<noscript><div class="statcounter"><a title="web analytics"
+href="http://statcounter.com/" target="_blank"><img
+class="statcounter"
+src="http://c.statcounter.com/9411562/0/cb2fda34/1/"
+alt="web analytics"></a></div></noscript>
+</body>
+</html>
