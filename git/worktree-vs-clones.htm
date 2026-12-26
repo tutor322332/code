@@ -1,1 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git worktree vs. multiple clones</title>
+<meta property="og:image" content="https://git-scm.com/images/logos/downloads/Git-Logo-2Color.png" />
+<meta name="Description" content="git worktree vs. multiple clones">
 
+<style>
+:root{color-scheme:dark;--bg:#0f141a;--panel:#171e27;--line:#2c3745;--text:#d9e0e8;--head:#f4f7fa;--accent:#7fc8a9;
+--sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.65 var(--sans)}
+main{max-width:56rem;margin:auto;padding:3.5rem 1.25rem 5rem}
+h1,h2,h3{color:var(--head);line-height:1.25}
+h1{font-size:clamp(1.8rem,5vw,2.6rem);margin:0 0 1.5rem}
+h2{font-size:1.4rem;margin:3rem 0 1rem}
+h3{font-size:1rem;margin:0 0 .5rem}
+p,li{max-width:46rem}
+code,pre{font-family:var(--mono);font-size:.875em}
+:not(pre)>code{background:var(--panel);padding:.1em .3em;border-radius:3px;overflow-wrap:anywhere}
+h1 code{background:none;padding:0;font-size:1em}
+pre{background:var(--panel);border-left:2px solid var(--accent);padding:1rem;overflow-x:auto;line-height:1.55;margin:0 0 1rem}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1.25rem}
+.two>div{min-width:0}
+.scroll{overflow-x:auto}
+table{width:100%;min-width:34rem;border-collapse:collapse;font-size:.94rem}
+th,td{text-align:left;vertical-align:top;padding:.6rem .75rem;border-bottom:1px solid var(--line)}
+thead th{color:var(--head);border-bottom-color:var(--accent)}
+tbody th{font-weight:500;color:var(--head)}
+</style>
+</head>
+<body>
+<main>
+<article>
+<h1><code>git worktree</code> vs. multiple clones</h1>
+<p>Both give you several working directories for one project. Linked worktrees share a single repository; clones are separate repositories. Use worktrees for parallel work on one machine, and clones when you need isolation.</p>
+
+<h2>Layout on disk</h2>
+<div class="two">
+<div><h3>Worktrees</h3>
+<pre><code>app/                  # main worktree
+  .git/
+    objects/  refs/   # shared
+    worktrees/
+      app-fix/        # HEAD, index
+app-fix/              # linked worktree
+  .git                # a file:
+    gitdir: /src/app/.git/worktrees/app-fix</code></pre></div>
+<div><h3>Clones</h3>
+<pre><code>app/
+  .git/
+    objects/  refs/
+    HEAD  index  config
+app-fix/
+  .git/
+    objects/  refs/
+    HEAD  index  config</code></pre></div>
+</div>
+
+<h2>What is shared</h2>
+<div class="scroll">
+<table>
+<thead><tr><th scope="col">State</th><th scope="col">Worktrees</th><th scope="col">Clones</th></tr></thead>
+<tbody>
+<tr><th scope="row">Object database</th><td>One</td><td>One per clone</td></tr>
+<tr><th scope="row">Branches, tags, remote-tracking refs</th><td>Shared</td><td>Independent</td></tr>
+<tr><th scope="row">Stash</th><td>Shared</td><td>Independent</td></tr>
+<tr><th scope="row">Config and hooks</th><td>Shared (per-worktree config is opt-in)</td><td>Independent</td></tr>
+<tr><th scope="row">HEAD, index, merge or rebase state</th><td>Per worktree</td><td>Per clone</td></tr>
+<tr><th scope="row">Same branch checked out twice</th><td>Refused by default</td><td>Allowed</td></tr>
+<tr><th scope="row">New local commits</th><td>Visible everywhere immediately</td><td>Need push or fetch</td></tr>
+<tr><th scope="row">Untracked files, dependencies, build output</th><td>Per directory</td><td>Per directory</td></tr>
+</tbody>
+</table>
+</div>
+<p>Worktrees save history storage and repeat fetches. They do not save space on <code>node_modules</code>, <code>target/</code> or other generated files. <code>git count-objects -vH</code> shows the size of the object store you would otherwise duplicate.</p>
+
+<h2>Commands</h2>
+<div class="two">
+<div><h3>Worktrees</h3>
+<pre><code># new branch in a new directory
+git worktree add -b fix ../app-fix origin/main
+
+# inspect a commit, no branch
+git worktree add --detach ../app-review origin/feature
+
+git worktree list
+git worktree remove ../app-fix</code></pre></div>
+<div><h3>Clones</h3>
+<pre><code>git clone &lt;url&gt; app-fix
+git -C app-fix switch -c fix origin/main
+
+# borrow local objects during the clone,
+# then copy them so nothing depends on app/
+git clone --reference app --dissociate \
+  &lt;url&gt; app-review
+
+rm -rf app-fix</code></pre></div>
+</div>
+
+<h2>Worktree constraints</h2>
+<h3>One branch, one worktree</h3>
+<p>Checking out a branch that is in use fails. <code>--force</code> overrides this, but a commit in one directory then moves <code>HEAD</code> under the other, leaving its index and files stale.</p>
+<h3>Deleted directories stay registered</h3>
+<p>After <code>rm -rf</code>, the branch remains claimed until you run <code>git worktree prune</code>. Automatic cleanup through <code>git gc</code> waits three months by default. Use <code>git worktree lock</code> to protect a worktree on a removable or network drive.</p>
+<h3>Paths link the directories</h3>
+<p>Links are absolute by default. After moving directories, run <code>git worktree repair</code>. A container that mounts only a linked worktree cannot use Git, because the repository is outside the mount. Git 2.48 added <code>--relative-paths</code>, which helps with moves but still requires mounting both, and older Git versions cannot open a repository that uses it.</p>
+<h3>Submodules</h3>
+<p>Git’s documentation calls support incomplete and advises against multiple checkouts of a superproject. Each worktree also gets its own copy of submodule repositories.</p>
+<h3>Shared failure domain</h3>
+<p>A config change or <code>git stash pop</code> in one worktree affects state used by all. Deleting the main repository breaks every linked worktree. Scripts that assume <code>.git</code> is a directory also fail; use <code>git rev-parse --git-dir</code> or <code>--git-common-dir</code>.</p>
+
+<h2>Cheaper clones</h2>
+<ul>
+<li><code>git clone /path/to/app app-fix</code> hardlinks objects on the same filesystem. Its <code>origin</code> is the local path, so reset it with <code>git remote set-url</code>.</li>
+<li><code>--filter=blob:none</code> downloads file contents on demand, if the server supports partial clone.</li>
+<li><code>--shared</code>, or <code>--reference</code> without <code>--dissociate</code>, borrows objects permanently. Pruning the source can corrupt the clone.</li>
+</ul>
+<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>
+<!-- 728x90 -->
+<ins class="adsbygoogle"
+     style="display:inline-block;width:728px;height:90px"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="2045626349"></ins>
+<script>
+(adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<h2>Bare repository layout</h2>
+<p>This keeps every worktree as a sibling, with no special main checkout. The fetch refspec must be added because a bare clone does not set up remote-tracking branches.</p>
+<pre><code>git clone --bare &lt;url&gt; app/.bare
+cd app
+echo "gitdir: ./.bare" &gt; .git
+git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+git fetch origin
+git worktree add main main</code></pre>
+
+<h2>Which to use</h2>
+<div class="two">
+<div><h3>Worktrees</h3>
+<ul>
+<li>A hotfix while your feature branch is dirty</li>
+<li>Reviewing a branch without stashing</li>
+<li>Running long tests while editing elsewhere</li>
+<li>Parallel coding agents that can safely share refs and config</li>
+</ul></div>
+<div><h3>Clones</h3>
+<ul>
+<li>Different config, identity, hooks or remotes</li>
+<li>CI, containers or VMs that see one directory</li>
+<li>Submodule-heavy projects</li>
+<li>History rewrites and other risky operations</li>
+</ul></div>
+</div>
+</article>
+</main>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6354658871288161"
+     crossorigin="anonymous"></script>
+<!-- responsive2 -->
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-client="ca-pub-6354658871288161"
+     data-ad-slot="1619168262"
+     data-ad-format="auto"
+     data-full-width-responsive="true"></ins>
+<script>
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>
+
+<script type="text/javascript">
+var sc_project=9411562; 
+var sc_invisible=1; 
+var sc_security="cb2fda34"; 
+var scJsHost = (("https:" == document.location.protocol) ?
+"https://secure." : "http://www.");
+document.write("<sc"+"ript type='text/javascript' src='" +
+scJsHost+
+"statcounter.com/counter/counter.js'></"+"script>");
+</script>
+<noscript><div class="statcounter"><a title="web analytics"
+href="http://statcounter.com/" target="_blank"><img
+class="statcounter"
+src="http://c.statcounter.com/9411562/0/cb2fda34/1/"
+alt="web analytics"></a></div></noscript>
+</body>
+</html>
